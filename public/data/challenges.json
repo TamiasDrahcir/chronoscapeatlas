@@ -98,5 +98,20 @@
     "place": "College Station, Texas",
     "description": "Legendary mixer kickback with TASA's (Taiwanese-American Student Association) Moto-Moto Fam!!! 🐰🦛👪\nThe theme of the kickback is \"white lie\", as people are supposed to wear a crisp white T-shirt with a white lie written on it!\n😘🤥👕",
     "active": true
+  },
+  {
+    "id": "nick-hot-choc",
+    "image": "images/nick-hot-choc.jpg",
+    "alt": "Nicolas with his big ahh bag",
+    "caption": "Biscoff, kettle, measuring cups...",
+    "photoNote": "Bro can open a stand now",
+    "title": "Hot Chocolate Night at SCC",
+    "category": "CSA · ",
+    "date": "2026-12-01T20:06:00",
+    "lat": 30.615903,
+    "lng": -96.337998,
+    "place": "College Station, Texas",
+    "description": "Before the waves of finals rock the campus, Nicolas offered a cozy beverage for those locking in at SCC! ♨️❤️",
+    "active": true
   }
 ]
