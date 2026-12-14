@@ -8,6 +8,9 @@ const MAX_UPLOADS = 12
 const MAX_CHALLENGES = 500
 const KV_CHALLENGES_KEY = 'challenges'
 const KV_IMAGE_PREFIX = 'image:'
+const KV_LEADERBOARD_VERSION_KEY = 'leaderboard-version'
+const KV_EDITIONS_KEY = 'editions'
+const KV_EDITION_PREFIX = 'edition:'
 const TOKEN_LIFETIME_SECONDS = 60 * 60 * 4
 
 function response(body, status, origin, env, extraHeaders = {}) {
@@ -61,22 +64,41 @@ async function constantTimeEqual(left, right) {
   return difference === 0
 }
 
-async function createToken(username, secret) {
-  const payload = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ sub: username, exp: Math.floor(Date.now() / 1000) + TOKEN_LIFETIME_SECONDS })))
+async function createToken(username, role, secret) {
+  const payload = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ sub: username, role, exp: Math.floor(Date.now() / 1000) + TOKEN_LIFETIME_SECONDS })))
   return `${payload}.${base64UrlEncode(await hmac(payload, secret))}`
 }
 
-async function verifyToken(token, env) {
-  if (!token || !env.ADMIN_SESSION_SECRET) return false
+async function verifyAccount(token, env) {
+  if (!token || !env.ADMIN_SESSION_SECRET) return null
   const [payload, signature, extra] = token.split('.')
-  if (!payload || !signature || extra) return false
+  if (!payload || !signature || extra) return null
   try {
-    if (!await constantTimeEqual(base64UrlEncode(await hmac(payload, env.ADMIN_SESSION_SECRET)), signature)) return false
+    if (!await constantTimeEqual(base64UrlEncode(await hmac(payload, env.ADMIN_SESSION_SECRET)), signature)) return null
     const claims = JSON.parse(new TextDecoder().decode(base64UrlDecode(payload)))
-    return claims.sub === env.ADMIN_USERNAME && Number.isInteger(claims.exp) && claims.exp > Math.floor(Date.now() / 1000)
+    const validAdmin = claims.role === 'admin' && claims.sub === env.ADMIN_USERNAME
+    const validSelector = claims.role === 'selector' && Boolean(env.SELECTOR_PASSWORD && env.SELECTOR_PASSWORD.length >= 16) && claims.sub === (env.SELECTOR_USERNAME || 'Selector')
+    if (!(validAdmin || validSelector) || !Number.isInteger(claims.exp) || claims.exp <= Math.floor(Date.now() / 1000)) return null
+    return { username: claims.sub, role: claims.role }
   } catch {
-    return false
+    return null
   }
+}
+
+async function verifyToken(token, env) {
+  return Boolean(await verifyAccount(token, env))
+}
+
+async function authenticateAccount(username, password, env) {
+  const validAdminUsername = await constantTimeEqual(username, env.ADMIN_USERNAME)
+  const validAdminPassword = await constantTimeEqual(password, env.ADMIN_PASSWORD)
+  const selectorUsername = env.SELECTOR_USERNAME || 'Selector'
+  const selectorPassword = env.SELECTOR_PASSWORD || ''
+  const validSelectorUsername = await constantTimeEqual(username, selectorUsername)
+  const validSelectorPassword = selectorPassword.length >= 16 && await constantTimeEqual(password, selectorPassword)
+  if (validAdminUsername && validAdminPassword) return { username: env.ADMIN_USERNAME, role: 'admin' }
+  if (validSelectorUsername && validSelectorPassword) return { username: selectorUsername, role: 'selector' }
+  return null
 }
 
 function getBearerToken(request) {
@@ -218,6 +240,55 @@ async function loadArchive(env) {
   return loadSourceChallenges(env)
 }
 
+async function loadEdition(env, code) {
+  if (!env.ARCHIVE) return null
+  return await env.ARCHIVE.get(`${KV_EDITION_PREFIX}${code}`, 'json')
+}
+
+async function listEditionRecords(env) {
+  if (!env.ARCHIVE) return []
+  const codes = await env.ARCHIVE.get(KV_EDITIONS_KEY, 'json')
+  if (!Array.isArray(codes)) return []
+  const editions = await Promise.all(codes.map((code) => loadEdition(env, code)))
+  return editions.filter((edition) => edition && typeof edition === 'object')
+}
+
+async function saveEdition(env, submitted, existingCode = null) {
+  if (!env.ARCHIVE) throw new Error('Edition management needs the ARCHIVE KV binding.')
+  const name = typeof submitted?.name === 'string' ? submitted.name.trim() : ''
+  const code = typeof submitted?.code === 'string' ? submitted.code.trim().toUpperCase() : ''
+  const challengeIds = submitted?.challengeIds
+  if (name.length < 2 || name.length > 80) throw new Error('Edition name must be between 2 and 80 characters.')
+  if (!/^[A-Z0-9]{6}$/.test(code)) throw new Error('Edition code must contain exactly 6 letters or numbers.')
+  if (existingCode && existingCode !== code) throw new Error('Edition code cannot be changed.')
+  if (!Array.isArray(challengeIds) || challengeIds.length !== 5 || challengeIds.some((id) => typeof id !== 'string')) throw new Error('An edition must contain exactly 5 challenge IDs.')
+  if (new Set(challengeIds).size !== 5) throw new Error('An edition cannot contain duplicate challenge IDs.')
+  const archive = await loadArchive(env)
+  const validIds = new Map(archive.filter((challenge) => challenge.active !== false).map((challenge) => [challenge.id, challenge]))
+  if (challengeIds.some((id) => !validIds.has(id))) throw new Error('Every edition challenge must be an existing active event.')
+  const oldEdition = await loadEdition(env, code)
+  const edition = {
+    code,
+    name,
+    challengeIds,
+    leaderboardVersion: oldEdition?.leaderboardVersion || null,
+  }
+  const codes = await env.ARCHIVE.get(KV_EDITIONS_KEY, 'json')
+  const nextCodes = Array.isArray(codes) ? [...codes] : []
+  if (!nextCodes.includes(code)) nextCodes.push(code)
+  await env.ARCHIVE.put(`${KV_EDITION_PREFIX}${code}`, JSON.stringify(edition))
+  await env.ARCHIVE.put(KV_EDITIONS_KEY, JSON.stringify(nextCodes))
+  return edition
+}
+
+async function deleteEdition(env, code) {
+  if (!env.ARCHIVE) throw new Error('Edition management needs the ARCHIVE KV binding.')
+  if (!await loadEdition(env, code)) throw new Error('Edition not found.')
+  await env.ARCHIVE.delete(`${KV_EDITION_PREFIX}${code}`)
+  const codes = await env.ARCHIVE.get(KV_EDITIONS_KEY, 'json')
+  if (Array.isArray(codes)) await env.ARCHIVE.put(KV_EDITIONS_KEY, JSON.stringify(codes.filter((item) => item !== code)))
+}
+
 function contentTypeFor(name) {
   const extension = name.split('.').pop().toLowerCase()
   return extension === 'png' ? 'image/png' : extension === 'webp' ? 'image/webp' : 'image/jpeg'
@@ -321,6 +392,28 @@ export default {
       const stored = env.ARCHIVE ? await env.ARCHIVE.get(KV_CHALLENGES_KEY, 'json') : null
       return response({ challenges: Array.isArray(stored) ? stored : null }, 200, origin, env)
     }
+    if ((request.method === 'GET' || request.method === 'HEAD') && path === '/api/leaderboard-version') {
+      const version = env.ARCHIVE ? await env.ARCHIVE.get(KV_LEADERBOARD_VERSION_KEY) : null
+      return response({ version }, 200, origin, env)
+    }
+    if (request.method === 'GET' && path === '/api/editions') {
+      try {
+        const editions = await listEditionRecords(env)
+        return response({ editions: editions.map(({ leaderboardVersion, ...edition }) => edition) }, 200, origin, env)
+      } catch (error) {
+        return response({ error: error instanceof Error ? error.message : 'Could not load editions.' }, 502, origin, env)
+      }
+    }
+    const editionMatch = /^\/api\/editions\/([A-Za-z0-9]{6})$/.exec(path)
+    if (request.method === 'GET' && editionMatch) {
+      const edition = await loadEdition(env, editionMatch[1].toUpperCase())
+      if (!edition) return response({ error: 'Edition not found.' }, 404, origin, env)
+      const archive = await loadArchive(env)
+      const challengeById = new Map(archive.map((challenge) => [challenge.id, challenge]))
+      const challenges = edition.challengeIds.map((id) => challengeById.get(id)).filter(Boolean)
+      if (challenges.length !== 5) return response({ error: 'This edition has an incomplete challenge assortment.' }, 409, origin, env)
+      return response({ edition: { code: edition.code, name: edition.name, leaderboardVersion: edition.leaderboardVersion, challenges } }, 200, origin, env)
+    }
     const imageMatch = /^\/api\/images\/([a-z0-9][a-z0-9._-]{0,159}\.(?:jpe?g|png|webp))$/i.exec(path)
     if ((request.method === 'GET' || request.method === 'HEAD') && imageMatch) {
       try {
@@ -340,10 +433,9 @@ export default {
           if (!limit.success) return response({ error: 'Too many sign-in attempts. Wait a minute and try again.' }, 429, origin, env)
         }
         const body = await readJsonBody(request, 8 * 1024)
-        const validUsername = await constantTimeEqual(String(body?.username ?? ''), env.ADMIN_USERNAME)
-        const validPassword = await constantTimeEqual(String(body?.password ?? ''), env.ADMIN_PASSWORD)
-        if (!validUsername || !validPassword) return response({ error: 'Username or password is incorrect.' }, 401, origin, env)
-        return response({ token: await createToken(env.ADMIN_USERNAME, env.ADMIN_SESSION_SECRET), expiresIn: TOKEN_LIFETIME_SECONDS }, 200, origin, env)
+        const account = await authenticateAccount(String(body?.username ?? ''), String(body?.password ?? ''), env)
+        if (!account) return response({ error: 'Username or password is incorrect.' }, 401, origin, env)
+        return response({ token: await createToken(account.username, account.role, env.ADMIN_SESSION_SECRET), role: account.role, expiresIn: TOKEN_LIFETIME_SECONDS }, 200, origin, env)
       } catch (error) {
         return response({ error: error instanceof Error ? error.message : 'Login failed.' }, 400, origin, env)
       }
@@ -359,13 +451,82 @@ export default {
     }
 
     if (request.method === 'PUT' && path === '/api/admin/challenges') {
-      if (!await verifyToken(getBearerToken(request), env)) return response({ error: 'Admin session expired. Please sign in again.' }, 401, origin, env)
+      const account = await verifyAccount(getBearerToken(request), env)
+      if (!account) return response({ error: 'Admin session expired. Please sign in again.' }, 401, origin, env)
+      if (account.role !== 'admin') return response({ error: 'Only the admin account can modify events.' }, 403, origin, env)
       try {
         const body = await readJsonBody(request)
         return response({ saved: await saveArchive(env, body) }, 200, origin, env)
       } catch (error) {
         return response({ error: error instanceof Error ? error.message : 'Could not save the challenge archive.' }, 400, origin, env)
       }
+    }
+
+    if (request.method === 'POST' && path === '/api/admin/leaderboard/reset') {
+      const account = await verifyAccount(getBearerToken(request), env)
+      if (!account) return response({ error: 'Admin session expired. Please sign in again.' }, 401, origin, env)
+      if (account.role !== 'selector') return response({ error: 'Only the selector account can reset leaderboards.' }, 403, origin, env)
+      if (!env.ARCHIVE) return response({ error: 'Resetting the leaderboard needs the ARCHIVE KV binding. Redeploy the Worker with it enabled.' }, 503, origin, env)
+      const version = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`
+      await env.ARCHIVE.put(KV_LEADERBOARD_VERSION_KEY, version)
+      return response({ version }, 200, origin, env)
+    }
+
+    if (request.method === 'GET' && path === '/api/admin/editions') {
+      const account = await verifyAccount(getBearerToken(request), env)
+      if (!account) return response({ error: 'Admin session expired. Please sign in again.' }, 401, origin, env)
+      if (account.role !== 'selector') return response({ error: 'Only the selector account can manage editions.' }, 403, origin, env)
+      return response({ editions: await listEditionRecords(env) }, 200, origin, env)
+    }
+
+    if (request.method === 'POST' && path === '/api/admin/editions') {
+      const account = await verifyAccount(getBearerToken(request), env)
+      if (!account) return response({ error: 'Admin session expired. Please sign in again.' }, 401, origin, env)
+      if (account.role !== 'selector') return response({ error: 'Only the selector account can manage editions.' }, 403, origin, env)
+      try {
+        const body = await readJsonBody(request)
+        return response({ edition: await saveEdition(env, body) }, 200, origin, env)
+      } catch (error) {
+        return response({ error: error instanceof Error ? error.message : 'Could not create edition.' }, 400, origin, env)
+      }
+    }
+
+    const editionAdminMatch = /^\/api\/admin\/editions\/([A-Za-z0-9]{6})$/.exec(path)
+    if (editionAdminMatch) {
+      const account = await verifyAccount(getBearerToken(request), env)
+      if (!account) return response({ error: 'Admin session expired. Please sign in again.' }, 401, origin, env)
+      if (account.role !== 'selector') return response({ error: 'Only the selector account can manage editions.' }, 403, origin, env)
+      const code = editionAdminMatch[1].toUpperCase()
+      if (request.method === 'PUT') {
+        try {
+          const body = await readJsonBody(request)
+          return response({ edition: await saveEdition(env, body, code) }, 200, origin, env)
+        } catch (error) {
+          return response({ error: error instanceof Error ? error.message : 'Could not update edition.' }, 400, origin, env)
+        }
+      }
+      if (request.method === 'DELETE') {
+        try {
+          await deleteEdition(env, code)
+          return response({ deleted: code }, 200, origin, env)
+        } catch (error) {
+          return response({ error: error instanceof Error ? error.message : 'Could not delete edition.' }, 400, origin, env)
+        }
+      }
+    }
+
+    const editionResetMatch = /^\/api\/admin\/editions\/([A-Za-z0-9]{6})\/reset$/.exec(path)
+    if (request.method === 'POST' && editionResetMatch) {
+      const account = await verifyAccount(getBearerToken(request), env)
+      if (!account) return response({ error: 'Admin session expired. Please sign in again.' }, 401, origin, env)
+      if (account.role !== 'selector') return response({ error: 'Only the selector account can reset leaderboards.' }, 403, origin, env)
+      if (!env.ARCHIVE) return response({ error: 'Edition reset needs the ARCHIVE KV binding.' }, 503, origin, env)
+      const code = editionResetMatch[1].toUpperCase()
+      const edition = await loadEdition(env, code)
+      if (!edition) return response({ error: 'Edition not found.' }, 404, origin, env)
+      edition.leaderboardVersion = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`
+      await env.ARCHIVE.put(`${KV_EDITION_PREFIX}${code}`, JSON.stringify(edition))
+      return response({ version: edition.leaderboardVersion }, 200, origin, env)
     }
 
     return response({ error: 'Not found.' }, 404, origin, env)

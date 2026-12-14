@@ -60,15 +60,16 @@ Create a fine-grained personal access token scoped only to this repository, `Tam
 
 ### 2. Configure and deploy the Worker
 
-From a terminal, change to `admin-api/` and authenticate Wrangler with your Cloudflare account. Run `npx wrangler@4 login`, then add the three secrets interactively (each command prompts for its value):
+From a terminal, change to `admin-api/` and authenticate Wrangler with your Cloudflare account. Run `npx wrangler@4 login`, then add the four secrets interactively (each command prompts for its value):
 
 - `GITHUB_TOKEN`: the limited fine-grained token from step 1.
 - `ADMIN_PASSWORD`: choose a new, strong password. The password previously shared in chat should be treated as exposed and **must not be reused**.
+- `SELECTOR_PASSWORD`: a separate strong password for the private `Selector` account. It must be at least 16 characters and can sign in to the same admin interface with the same permissions.
 - `ADMIN_SESSION_SECRET`: a separately generated random secret of at least 32 bytes.
 
-Run `npx wrangler@4 secret put GITHUB_TOKEN`, `npx wrangler@4 secret put ADMIN_PASSWORD`, and `npx wrangler@4 secret put ADMIN_SESSION_SECRET` from `admin-api/`. Use a password of at least 16 characters; the Worker refuses to start if either secret is too short.
+Run `npx wrangler@4 secret put GITHUB_TOKEN`, `npx wrangler@4 secret put ADMIN_PASSWORD`, `npx wrangler@4 secret put SELECTOR_PASSWORD`, and `npx wrangler@4 secret put ADMIN_SESSION_SECRET` from `admin-api/`. Use passwords of at least 16 characters; the Worker refuses admin sign-in if the primary password or session secret is too short, and the selector account remains disabled until its separate secret is configured.
 
-Deploy with `npx wrangler@4 deploy`. The configured admin username is `MediaTeam`. `wrangler.toml` restricts browser requests to the public Pages origin and local Vite development, and rate-limits login attempts. Do not broaden `ALLOWED_ORIGINS` to `*`.
+Deploy with `npx wrangler@4 deploy`. The configured usernames are `MediaTeam` and `Selector`. `wrangler.toml` restricts browser requests to the public Pages origin and local Vite development, and rate-limits login attempts. Do not broaden `ALLOWED_ORIGINS` to `*`.
 
 ### 3. Connect the Pages build
 
@@ -86,7 +87,8 @@ Images are limited to JPG, PNG, or WebP, at most 6 MB each and 24 MB total per s
 
 ## Important limits
 
-- Visitors cannot upload photos or edit the JSON. Only the configured admin account can use the admin screen; without the separately deployed Worker, the screen remains unavailable.
+- The leaderboard lives in each player's browser. The admin screen's **Reset leaderboard** button (needs the KV binding) publishes a new version number from the Worker; every browser clears its own saved scores once, the next time it opens the game and sees the new number.
+- Visitors cannot upload photos or edit the JSON. Only the configured `MediaTeam` and `Selector` admin accounts can use the admin screen; the selector account is available only after its password secret is configured. Without the separately deployed Worker, the screen remains unavailable.
 - Anyone can inspect or download files in `public/`; never put private photos, secrets, or personal data there.
 - The browser-local leaderboard is not shared and can be cleared by the player.
 - Static files are downloadable but not protected by login or access control. Do not place any secrets or sensitive information in the challenge JSON.

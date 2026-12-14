@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { MapContainer, Marker, Polyline, TileLayer, useMapEvents } from 'react-leaflet'
 import L, { type LatLng } from 'leaflet'
-import { ArrowLeft, ArrowRight, CalendarDays, Check, Clock3, Compass, ImageOff, MapPin, RotateCcw, Shield, Sparkles, Trophy } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CalendarDays, Check, Clock3, ImageOff, MapPin, RotateCcw, Shield, Sparkles, Trophy } from 'lucide-react'
 import 'leaflet/dist/leaflet.css'
 import './App.css'
 import './Calendar.css'
 import './Motion.css'
 import './MediaFallback.css'
-import { dateToInputValue, formatDuration, formatMoment, getRoundScore, getSpeedLabel, getTier, type Challenge, type Family, type Guess, type LeaderboardEntry, type RoundResult, FAMILIES, MAX_DATE, MIN_DATE, loadLeaderboard, saveLeaderboard, shuffleChallenges } from './game'
-import { loadChallenges } from './staticChallenges'
+import { dateToInputValue, formatDuration, formatMoment, getRoundScore, getSpeedLabel, getTier, type Challenge, type Family, type Guess, type LeaderboardEntry, type RoundResult, FAMILIES, MAX_DATE, MIN_DATE, applyLeaderboardVersion, loadLeaderboard, saveLeaderboard, shuffleChallenges } from './game'
+import { fetchEdition, fetchLeaderboardVersion, loadChallenges, type EditionPayload } from './staticChallenges'
 import AdminConsole from './AdminConsole'
+import csaLogo from './assets/csa-logo.png'
 
 type Screen = 'home' | 'play' | 'reveal' | 'complete' | 'leaderboard' | 'admin'
 type MapScope = 'campus' | 'area' | 'texas'
@@ -136,7 +137,7 @@ function RevealRouteMap({ challenge, guess }: { challenge: Challenge; guess: Gue
 
   return <MapContainer center={actual} zoom={13} bounds={bounds} boundsOptions={{ padding: [34, 34], maxZoom: 14 }} scrollWheelZoom={false} dragging={false} zoomControl={false} doubleClickZoom={false} className="reveal-route-map">
     <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-    {guessed && <Polyline positions={[guessed, actual]} pathOptions={{ className: 'animated-route-line', color: '#cf593b', weight: 3, opacity: 0.9 }} />}
+    {guessed && <Polyline positions={[guessed, actual]} pathOptions={{ className: 'animated-route-line', color: '#4778b8', weight: 3, opacity: 0.9 }} />}
     {guessed && <Marker position={guessed} icon={guessIcon} />}
     <Marker position={actual} icon={actualIcon} />
   </MapContainer>
@@ -238,7 +239,10 @@ function App() {
   const [timeView, setTimeView] = useState<'timeline' | 'calendar'>('timeline')
   const [mapScope, setMapScope] = useState<MapScope>('campus')
   const [results, setResults] = useState<RoundResult[]>([])
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>(loadLeaderboard)
+  const [editionCode] = useState(() => new URLSearchParams(window.location.search).get('edition')?.trim().toUpperCase() || '')
+  const [editionInfo, setEditionInfo] = useState<EditionPayload | null>(null)
+  const leaderboardScope = editionInfo?.code ?? (editionCode || 'general')
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>(() => loadLeaderboard(leaderboardScope))
   const [submittedAt, setSubmittedAt] = useState(60)
   const [revealAnimationComplete, setRevealAnimationComplete] = useState(false)
   const [challengePool, setChallengePool] = useState<Challenge[]>([])
@@ -246,6 +250,14 @@ function App() {
 
   const refreshChallengePool = useCallback(async () => {
     try {
+      if (editionCode) {
+        const edition = await fetchEdition(editionCode)
+        if (!edition) throw new Error(`Edition ${editionCode} could not be found or is not ready.`)
+        setEditionInfo(edition)
+        setChallengePool(edition.challenges)
+        setChallengeLoadError('')
+        return
+      }
       const challenges = await loadChallenges()
       setChallengePool(challenges)
       setChallengeLoadError(challenges.length < 5 ? `The JSON archive has ${challenges.length} challenge${challenges.length === 1 ? '' : 's'}; add at least five to enable gameplay.` : '')
@@ -254,12 +266,24 @@ function App() {
       const reason = error instanceof Error ? error.message : 'Could not load the event archive.'
       setChallengeLoadError(`${reason} Please try again later.`)
     }
-  }, [])
+  }, [editionCode])
 
   useEffect(() => {
     const task = window.setTimeout(() => { void refreshChallengePool() }, 0)
     return () => window.clearTimeout(task)
   }, [refreshChallengePool])
+
+  useEffect(() => {
+    let cancelled = false
+    if (editionCode) {
+      if (editionInfo?.code === editionCode && applyLeaderboardVersion(editionInfo.leaderboardVersion, editionCode)) setLeaderboard([])
+      return () => { cancelled = true }
+    }
+    void fetchLeaderboardVersion().then((version) => {
+      if (!cancelled && applyLeaderboardVersion(version)) setLeaderboard([])
+    })
+    return () => { cancelled = true }
+  }, [editionCode, editionInfo])
   const challenge = roundChallenges[roundIndex]
   const roundScore = challenge ? getRoundScore(challenge, guess) : { location: 0, time: 0, total: 0, distance: null, hours: null }
   const totalScore = results.reduce((sum, result) => sum + result.total, 0)
@@ -282,7 +306,7 @@ function App() {
   const startGame = () => {
     if (!playerName.trim() || !family || challengePool.length < 5) return
     setPlayerName(playerName.trim())
-    setRoundChallenges(shuffleChallenges(challengePool).slice(0, 5))
+    setRoundChallenges(editionInfo ? editionInfo.challenges : shuffleChallenges(challengePool).slice(0, 5))
     setRoundIndex(0); setResults([]); setGuess(emptyGuess()); setSecondsLeft(60); setMapScope('campus'); setScreen('play')
   }
   const revealRound = () => { setSubmittedAt(60 - secondsLeft); setRevealAnimationComplete(false); setScreen('reveal') }
@@ -291,14 +315,14 @@ function App() {
     setResults(nextResults)
     if (roundIndex === 4) {
       const entry: LeaderboardEntry = { name: playerName.trim(), family: family as Family, score: nextResults.reduce((sum, result) => sum + result.total, 0), secondsTaken: nextResults.reduce((sum, result) => sum + result.secondsTaken, 0) }
-      const previous = loadLeaderboard()
+      const previous = loadLeaderboard(leaderboardScope)
       const identity = `${entry.name.toLocaleLowerCase()}|${entry.family}`
       const oldEntry = previous.find((item) => `${item.name.toLocaleLowerCase()}|${item.family}` === identity)
       const next = previous.filter((item) => `${item.name.toLocaleLowerCase()}|${item.family}` !== identity)
       if (!oldEntry || entry.score > oldEntry.score || (entry.score === oldEntry.score && entry.secondsTaken < oldEntry.secondsTaken)) next.push(entry)
       next.sort((a, b) => b.score - a.score || a.secondsTaken - b.secondsTaken)
       setLeaderboard(next)
-      saveLeaderboard(next)
+      saveLeaderboard(next, leaderboardScope)
       setScreen('complete')
       return
     }
@@ -315,12 +339,12 @@ function App() {
 
   return <main className="app-shell">
     <header className="topbar">
-      <button className="brand-lockup" onClick={() => setScreen('home')} aria-label="ChronoScape Atlas home"><span className="brand-mark"><Compass size={20} /></span><span>CHRONOSCAPE <b>ATLAS</b></span></button>
+      <button className="brand-lockup" onClick={() => setScreen('home')} aria-label="ChronoScape Atlas home"><img className="brand-mark" src={csaLogo} alt="" /><span>CHRONOSCAPE <b>ATLAS</b></span></button>
       <div className="topbar-right"><span className="season-chip"><span /> 2026—27 SEASON</span><button className="leaderboard-link" onClick={() => setScreen('leaderboard')}><Trophy size={16} /> Leaderboard</button><button className="leaderboard-link" aria-label="Archive admin" onClick={() => setScreen('admin')}><Shield size={16} /> Admin</button></div>
     </header>
 
     {screen === 'home' && <section className="welcome-page">
-      <div className="welcome-copy"><div className="eyebrow"><span className="eyebrow-line" /> THE CSA TIME CAPSULE</div><h1>Somewhere.<br /><em>Sometime.</em></h1><p className="welcome-text">Five moments from a year in Aggieland. Can you figure out where you are—and when it happened?</p>
+      <div className="welcome-copy"><div className="eyebrow"><span className="eyebrow-line" /> {editionInfo ? `EDITION ${editionInfo.code}` : 'THE CSA TIME CAPSULE'}</div>{editionInfo && <p className="edition-welcome-name">{editionInfo.name}</p>}<h1>Somewhere.<br /><em>Sometime.</em></h1><p className="welcome-text">Five moments from a year in Aggieland. Can you figure out where you are—and when it happened?</p>
         <div className="welcome-stats"><div><strong>05</strong><span>ROUNDS</span></div><i /><div><strong>01:00</strong><span>PER MOMENT</span></div><i /><div><strong>1,000</strong><span>PTS / ROUND</span></div></div><div className="welcome-art-note"><Sparkles size={15} /> A little memory. A lot of detective work.</div></div>
       <div className="welcome-form-wrap"><div className="form-card"><div className="form-card-top"><span>BEFORE WE BEGIN</span><span className="card-number">01 / 02</span></div><h2>Make it a moment.</h2><p className="form-intro">Tell us who’s taking the trip.</p>
         <label className="field-label" htmlFor="player-name">YOUR NAME</label><input id="player-name" className="text-input" maxLength={28} placeholder="e.g. Alex Chen" value={playerName} onChange={(event) => setPlayerName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && family) startGame() }} />
@@ -355,7 +379,7 @@ function App() {
       <div className="complete-actions"><button className="primary-button" onClick={() => setScreen('leaderboard')}><Trophy size={16} /> View leaderboard <ArrowRight size={16} /></button><button className="secondary-button" onClick={() => setScreen('home')}><RotateCcw size={15} /> Play again</button></div><p className="complete-family">Representing <b>{family}</b> fam</p>
     </section>}
 
-    {screen === 'leaderboard' && <section className="leaderboard-page"><div className="eyebrow"><span className="eyebrow-line" /> THE WALL OF MEMORIES</div><h1>Good company.<br /><em>Great memories.</em></h1><p className="leaderboard-intro">Your best run counts. Ties are broken by the fastest trip through time.</p>
+    {screen === 'leaderboard' && <section className="leaderboard-page"><div className="eyebrow"><span className="eyebrow-line" /> {editionInfo ? `${editionInfo.name.toUpperCase()} · ${editionInfo.code}` : 'THE WALL OF MEMORIES'}</div><h1>Good company.<br /><em>Great memories.</em></h1><p className="leaderboard-intro">Your best run counts. Ties are broken by the fastest trip through time.</p>
       <div className="leaderboard-grid"><div className="leaderboard-card"><div className="leaderboard-card-head"><div><Trophy size={17} /><h2>Individual adventurers</h2></div><span>BEST RUNS</span></div>{leaderboard.length ? <div className="leaderboard-table"><div className="leaderboard-row table-header"><span>RANK</span><span>ADVENTURER</span><span>FAM</span><span>SCORE</span><span>TIME</span></div>{leaderboard.slice(0, 10).map((entry, index) => <div className={`leaderboard-row leaderboard-float-in ${playerName && entry.name.toLowerCase() === playerName.toLowerCase() ? 'you-row' : ''}`} style={{ '--stagger-index': index } as React.CSSProperties} key={`${entry.name}-${entry.family}`}><span className="rank-number">{String(index + 1).padStart(2, '0')}</span><span className="entry-name">{entry.name}{playerName && entry.name.toLowerCase() === playerName.toLowerCase() && <small>YOU</small>}</span><span><i className="fam-dot" />{entry.family}</span><b>{entry.score.toLocaleString()}</b><span>{formatDuration(entry.secondsTaken)}</span></div>)}</div> : <div className="empty-leaderboard"><Trophy size={26} /><strong>The first memory is yours to make.</strong><span>Complete a five-round run to join the board.</span></div>}</div>
         <aside className="family-card"><div className="leaderboard-card-head"><div><Sparkles size={17} /><h2>Fam standings</h2></div><span>AVERAGES</span></div>{familyRows.map((row, index) => <div className={`family-row leaderboard-float-in ${index === 0 && row.count > 0 ? 'fam-leader' : ''}`} style={{ '--stagger-index': index } as React.CSSProperties} key={row.name}><span className="family-rank">{String(index + 1).padStart(2, '0')}</span><span className="family-name">{row.name}<small>{row.count} {row.count === 1 ? 'adventurer' : 'adventurers'}</small></span><b>{row.score.toLocaleString()}<small> AVG</small></b></div>)}<p className="family-footnote">Average best score per adventurer · faster time breaks ties</p></aside></div>
       <button className="secondary-button back-button" onClick={() => setScreen('home')}><ArrowLeft size={16} /> Back to the atlas</button>

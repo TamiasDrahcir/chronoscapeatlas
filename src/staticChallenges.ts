@@ -26,6 +26,45 @@ function isChallengeRecord(value: unknown): value is ChallengeFileRecord {
 
 const LIVE_API = (import.meta.env.VITE_ADMIN_API_URL ?? '').trim().replace(/\/+$/, '')
 
+export type EditionPayload = {
+  code: string
+  name: string
+  leaderboardVersion: string | null
+  challenges: Challenge[]
+}
+
+export async function fetchEdition(code: string): Promise<EditionPayload | null> {
+  if (!LIVE_API) return null
+  try {
+    const response = await fetch(`${LIVE_API}/api/editions/${encodeURIComponent(code.toUpperCase())}`, { cache: 'no-store' })
+    if (!response.ok) return null
+    const body = await response.json() as { edition?: { code?: unknown; name?: unknown; leaderboardVersion?: unknown; challenges?: unknown } }
+    const edition = body.edition
+    if (!edition || !Array.isArray(edition.challenges)) return null
+    const challenges = edition.challenges.filter(isChallengeRecord).map((row) => ({ ...row, image: `${LIVE_API}/api/images/${row.image.replace(/^images\//, '')}` }))
+    if (challenges.length !== 5) return null
+    return {
+      code: String(edition.code ?? code).toUpperCase(),
+      name: typeof edition.name === 'string' ? edition.name : 'Edition',
+      leaderboardVersion: typeof edition.leaderboardVersion === 'string' ? edition.leaderboardVersion : null,
+      challenges,
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function fetchLeaderboardVersion(): Promise<string | null> {
+  if (!LIVE_API) return null
+  try {
+    const response = await fetch(`${LIVE_API}/api/leaderboard-version`, { cache: 'no-store' })
+    const body = response.ok ? await response.json() as { version?: unknown } : null
+    return typeof body?.version === 'string' ? body.version : null
+  } catch {
+    return null
+  }
+}
+
 async function fetchRecords(): Promise<{ rows: unknown; imageUrl: (path: string) => string }> {
   if (LIVE_API) {
     try {

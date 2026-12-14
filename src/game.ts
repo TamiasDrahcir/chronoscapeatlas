@@ -108,21 +108,40 @@ export function dateToInputValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-const LEADERBOARD_KEY = 'chronoscapeatlas-leaderboard-v1'
+function leaderboardKey(scope: string): string {
+  return scope === 'general' ? 'chronoscapeatlas-leaderboard-v1' : `chronoscapeatlas-edition-${scope}-leaderboard-v1`
+}
 
-export function loadLeaderboard(): LeaderboardEntry[] {
+export function loadLeaderboard(scope = 'general'): LeaderboardEntry[] {
   try {
-    const data: unknown = JSON.parse(localStorage.getItem(LEADERBOARD_KEY) ?? '[]')
+    const data: unknown = JSON.parse(localStorage.getItem(leaderboardKey(scope)) ?? '[]')
     return Array.isArray(data) ? data as LeaderboardEntry[] : []
   } catch {
     return []
   }
 }
 
-export function saveLeaderboard(entries: LeaderboardEntry[]): void {
+export function saveLeaderboard(entries: LeaderboardEntry[], scope = 'general'): void {
   try {
-    localStorage.setItem(LEADERBOARD_KEY, JSON.stringify(entries))
+    localStorage.setItem(leaderboardKey(scope), JSON.stringify(entries))
   } catch {
     // Keep the game playable when browser storage is unavailable.
+  }
+}
+
+function leaderboardVersionKey(scope: string): string {
+  return scope === 'general' ? 'chronoscapeatlas-leaderboard-version' : `chronoscapeatlas-edition-${scope}-leaderboard-version`
+}
+
+// A selector reset publishes a new version; each browser clears only that board when it sees it.
+export function applyLeaderboardVersion(version: string | null, scope = 'general'): boolean {
+  if (!version) return false
+  try {
+    if (localStorage.getItem(leaderboardVersionKey(scope)) === version) return false
+    localStorage.setItem(leaderboardVersionKey(scope), version)
+    localStorage.removeItem(leaderboardKey(scope))
+    return true
+  } catch {
+    return false
   }
 }

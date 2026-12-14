@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { ArrowLeft, Check, ImagePlus, LockKeyhole, LogOut, Pencil, Plus, Save, Trash2, UploadCloud } from 'lucide-react'
 import type { Challenge } from './game'
 import LocationPicker from './LocationPicker'
+import SelectorConsole from './SelectorConsole'
 import './AdminPanel.css'
 
 const API = (import.meta.env.VITE_ADMIN_API_URL ?? '').trim().replace(/\/+$/, '')
@@ -27,6 +28,7 @@ export default function AdminConsole({ onExit, onSaved }: { onExit: () => void; 
 	const [username, setUsername] = useState('MediaTeam')
 	const [password, setPassword] = useState('')
 	const [token, setToken] = useState('')
+	const [accountRole, setAccountRole] = useState<'admin' | 'selector' | ''>('')
 	const [items, setItems] = useState<Challenge[]>([])
 	const [uploads, setUploads] = useState<Record<string, string>>({})
 	const [previews, setPreviews] = useState<Record<string, string>>({})
@@ -41,7 +43,7 @@ export default function AdminConsole({ onExit, onSaved }: { onExit: () => void; 
 
 	const call = async (path: string, init: RequestInit = {}, bearer = token) => {
 		const response = await fetch(`${API}${path}`, { ...init, headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}), ...init.headers } })
-		const result = await response.json().catch(() => ({})) as { error?: string; token?: string; challenges?: Challenge[]; saved?: { count: number; warning?: string } }
+		const result = await response.json().catch(() => ({})) as { error?: string; token?: string; role?: 'admin' | 'selector'; challenges?: Challenge[]; saved?: { count: number; warning?: string } }
 		if (!response.ok) throw new Error(result.error || `Request failed (${response.status}).`)
 		return result
 	}
@@ -51,9 +53,11 @@ export default function AdminConsole({ onExit, onSaved }: { onExit: () => void; 
 		try {
 			const result = await call('/api/admin/login', { method: 'POST', body: JSON.stringify({ username, password }) }, '')
 			if (!result.token) throw new Error('The admin service did not return a session.')
+			setPassword(''); setToken(result.token); setAccountRole(result.role ?? '')
+			if (result.role === 'selector') return
 			const archive = await call('/api/admin/challenges', {}, result.token)
 			setItems(archive.challenges ?? [])
-			setPassword(''); setToken(result.token); setNotice('Signed in. Changes remain drafts until published.')
+			setNotice('Signed in. Changes remain drafts until published.')
 		} catch (reason) { setError(reason instanceof Error ? reason.message : 'Sign-in failed.') }
 		finally { setBusy(false) }
 	}
@@ -114,6 +118,8 @@ export default function AdminConsole({ onExit, onSaved }: { onExit: () => void; 
 	const field = (label: string, key: keyof Challenge, type = 'text', wide = false) => <label key={key} className={`admin-field ${wide ? 'admin-field-wide' : ''}`}><span>{label}</span>{key === 'description'
 		? <textarea required rows={4} maxLength={4000} value={String(form[key])} onChange={(event) => change(key, event.target.value)} />
 		: <input required type={type} value={String(form[key])} maxLength={key === 'id' ? 80 : undefined} step={key === 'lat' || key === 'lng' ? 'any' : undefined} onChange={(event) => change(key, key === 'lat' || key === 'lng' ? Number(event.target.value) : event.target.value)} />}</label>
+
+	if (accountRole === 'selector' && token) return <SelectorConsole token={token} onExit={onExit} onSignedOut={() => { setToken(''); setAccountRole(''); setPassword(''); setNotice('Signed out.') }} />
 
 	if (!API) return <section className="admin-page"><div className="admin-card admin-unconfigured"><div className="admin-kicker"><LockKeyhole size={15} /> ARCHIVE ADMINISTRATION</div><h1>Admin service<br /><em>not connected.</em></h1><p>Set <strong>VITE_ADMIN_API_URL</strong> to the deployed Worker URL and rebuild Pages to enable archive management.</p><button className="secondary-button" onClick={onExit}><ArrowLeft size={15} /> Return to the atlas</button></div></section>
 
