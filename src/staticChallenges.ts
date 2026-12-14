@@ -88,18 +88,15 @@ export async function fetchSharedLeaderboard(scope: string): Promise<Leaderboard
 }
 
 export async function submitSharedLeaderboard(scope: string, entry: LeaderboardEntry): Promise<LeaderboardEntry[]> {
-  if (!LIVE_API) return []
-  try {
-    const response = await fetch(`${LIVE_API}/api/leaderboards/${encodeURIComponent(scope.toLowerCase() === 'general' ? 'general' : scope.toUpperCase())}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(entry),
-    })
-    const body = response.ok ? await response.json() as { entries?: unknown } : null
-    return Array.isArray(body?.entries) ? body.entries as LeaderboardEntry[] : []
-  } catch {
-    return []
-  }
+  if (!LIVE_API) throw new Error('The shared leaderboard service is not connected.')
+  const response = await fetch(`${LIVE_API}/api/leaderboards/${encodeURIComponent(scope.toLowerCase() === 'general' ? 'general' : scope.toUpperCase())}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(entry),
+  })
+  const body = await response.json().catch(() => ({})) as { entries?: unknown; error?: string }
+  if (!response.ok) throw new Error(body.error || 'Could not publish the score.')
+  return Array.isArray(body.entries) ? body.entries as LeaderboardEntry[] : []
 }
 
 export async function fetchLeaderboardVersion(): Promise<string | null> {

@@ -249,6 +249,8 @@ function App() {
   const [challengeLoadError, setChallengeLoadError] = useState('')
   const [editionSummaries, setEditionSummaries] = useState<EditionSummary[]>([])
   const [leaderboardScopeSelection, setLeaderboardScopeSelection] = useState(() => editionCode || 'general')
+  const [submittingScore, setSubmittingScore] = useState(false)
+  const [scoreSubmissionError, setScoreSubmissionError] = useState('')
 
   const refreshChallengePool = useCallback(async () => {
     try {
@@ -335,10 +337,13 @@ function App() {
     setRoundIndex(0); setResults([]); setGuess(emptyGuess()); setSecondsLeft(60); setMapScope('campus'); setScreen('play')
   }
   const revealRound = () => { setSubmittedAt(60 - secondsLeft); setRevealAnimationComplete(false); setScreen('reveal') }
-  const continueAfterReveal = () => {
+  const continueAfterReveal = async () => {
     const nextResults = [...results, { ...roundScore, secondsTaken: submittedAt }]
     setResults(nextResults)
     if (roundIndex === 4) {
+      if (submittingScore) return
+      setSubmittingScore(true)
+      setScoreSubmissionError('')
       const entry: LeaderboardEntry = { name: playerName.trim(), family: family as Family, score: nextResults.reduce((sum, result) => sum + result.total, 0), secondsTaken: nextResults.reduce((sum, result) => sum + result.secondsTaken, 0) }
       const previous = loadLeaderboard(leaderboardScope)
       const identity = `${entry.name.toLocaleLowerCase()}|${entry.family}`
@@ -348,10 +353,15 @@ function App() {
       next.sort((a, b) => b.score - a.score || a.secondsTaken - b.secondsTaken)
       setLeaderboard(next)
       saveLeaderboard(next, leaderboardScope)
-      void submitSharedLeaderboard(leaderboardScope, entry).then((entries) => {
+      try {
+        const entries = await submitSharedLeaderboard(leaderboardScope, entry)
         if (entries.length) setLeaderboard(entries)
-      })
-      setScreen('complete')
+        setScreen('complete')
+      } catch {
+        setScoreSubmissionError('Your run was saved locally, but it could not reach the shared leaderboard. Please stay on this screen and try again.')
+      } finally {
+        setSubmittingScore(false)
+      }
       return
     }
     setRoundIndex((index) => index + 1); setGuess(emptyGuess()); setSecondsLeft(60); setMapScope('campus'); setScreen('play')
@@ -399,7 +409,8 @@ function App() {
       <div className="reveal-layout"><div className="reveal-photo"><ChallengePhoto image={challenge.image} alt={challenge.alt} title={challenge.title} /><span className="reveal-stamp">CSA<br />ARCHIVE</span><span className="reveal-photo-label">THE MOMENT · {challenge.place}</span></div><div className="reveal-copy"><span className="reveal-kicker">{challenge.category} · {formatMoment(new Date(challenge.date))}</span><h1>{challenge.title}</h1><p className="reveal-description">{challenge.description}</p>
         </div></div>
       <RevealJourney key={`${roundIndex}-${challenge.id}`} challenge={challenge} guess={guess} roundScore={roundScore} onComplete={handleRevealComplete} />
-      <div className="reveal-footer"><span><Sparkles size={15} /> {getTier(scoreThroughCurrent)} so far · {scoreThroughCurrent.toLocaleString()} pts</span><div className="reveal-footer-result"><strong>{roundScore.total.toLocaleString()}<small> / 1,000</small></strong><span>{getSpeedLabel(submittedAt)} decision</span></div><button className="primary-button" onClick={continueAfterReveal} disabled={!revealAnimationComplete}>{roundIndex === 4 ? 'See my results' : 'Next memory'} <ArrowRight size={16} /></button></div>
+      <div className="reveal-footer"><span><Sparkles size={15} /> {getTier(scoreThroughCurrent)} so far · {scoreThroughCurrent.toLocaleString()} pts</span><div className="reveal-footer-result"><strong>{roundScore.total.toLocaleString()}<small> / 1,000</small></strong><span>{getSpeedLabel(submittedAt)} decision</span></div><button className="primary-button" onClick={() => void continueAfterReveal()} disabled={!revealAnimationComplete || submittingScore}>{submittingScore ? 'Saving score…' : roundIndex === 4 ? 'See my results' : 'Next memory'} <ArrowRight size={16} /></button></div>
+      {scoreSubmissionError && <div className="admin-alert admin-alert-error" role="alert">{scoreSubmissionError}</div>}
     </section>}
 
     {screen === 'complete' && <section className="complete-page"><div className="complete-confetti">✳　✦　✳</div><div className="eyebrow"><span className="eyebrow-line" /> YOUR TIME CAPSULE IS COMPLETE</div><h1>Well traveled,<br /><em>{playerName}.</em></h1><p className="complete-subtitle">Five moments down. Here’s how your memory lane measured up.</p>
