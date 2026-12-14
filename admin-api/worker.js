@@ -11,6 +11,7 @@ const KV_IMAGE_PREFIX = 'image:'
 const KV_LEADERBOARD_VERSION_KEY = 'leaderboard-version'
 const KV_EDITIONS_KEY = 'editions'
 const KV_EDITION_PREFIX = 'edition:'
+const KV_LEADERBOARD_PREFIX = 'leaderboard:'
 const TOKEN_LIFETIME_SECONDS = 60 * 60 * 4
 
 function response(body, status, origin, env, extraHeaders = {}) {
@@ -281,6 +282,39 @@ async function saveEdition(env, submitted, existingCode = null) {
   return edition
 }
 
+async function loadLeaderboardEntries(env, scope) {
+  if (!env.ARCHIVE) return []
+  const entries = await env.ARCHIVE.get(`${KV_LEADERBOARD_PREFIX}${scope}`, 'json')
+  return Array.isArray(entries) ? entries : []
+}
+
+async function saveLeaderboardEntry(env, scope, entry) {
+  if (!env.ARCHIVE) throw new Error('Shared leaderboards need the ARCHIVE KV binding.')
+  if (!entry || typeof entry !== 'object') throw new Error('Invalid leaderboard entry.')
+  const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+  const family = typeof entry.family === 'string' ? entry.family : ''
+  const score = Number(entry.score)
+  const secondsTaken = Number(entry.secondsTaken)
+  const validFamilies = ['Dimoo', 'Hirono', 'Miffy', 'Mofusand', 'Peach Riot', 'Smiski']
+  if (name.length < 1 || name.length > 28) throw new Error('Player name must be between 1 and 28 characters.')
+  if (!validFamilies.includes(family)) throw new Error('Invalid family.')
+  if (!Number.isFinite(score) || score < 0 || score > 5000) throw new Error('Invalid score.')
+  if (!Number.isFinite(secondsTaken) || secondsTaken < 0 || secondsTaken > 300) throw new Error('Invalid time.')
+
+  const previous = await loadLeaderboardEntries(env, scope)
+  const identity = `${name.toLocaleLowerCase()}|${family}`
+  const oldEntry = previous.find((item) => `${String(item.name).toLocaleLowerCase()}|${item.family}` === identity)
+  const next = previous.filter((item) => `${String(item.name).toLocaleLowerCase()}|${item.family}` !== identity)
+  if (!oldEntry || score > oldEntry.score || (score === oldEntry.score && secondsTaken < oldEntry.secondsTaken)) {
+    next.push({ name, family, score, secondsTaken })
+  } else {
+    next.push(oldEntry)
+  }
+  next.sort((a, b) => b.score - a.score || a.secondsTaken - b.secondsTaken)
+  await env.ARCHIVE.put(`${KV_LEADERBOARD_PREFIX}${scope}`, JSON.stringify(next.slice(0, 100)))
+  return next.slice(0, 100)
+}
+
 async function deleteEdition(env, code) {
   if (!env.ARCHIVE) throw new Error('Edition management needs the ARCHIVE KV binding.')
   if (!await loadEdition(env, code)) throw new Error('Edition not found.')
@@ -414,6 +448,21 @@ export default {
       if (challenges.length !== 5) return response({ error: 'This edition has an incomplete challenge assortment.' }, 409, origin, env)
       return response({ edition: { code: edition.code, name: edition.name, leaderboardVersion: edition.leaderboardVersion, challenges } }, 200, origin, env)
     }
+
+    const publicLeaderboardMatch = /^\/api\/leaderboards\/((?:general)|(?:[A-Za-z0-9]{6}))$/.exec(path)
+    if (publicLeaderboardMatch) {
+      const scope = publicLeaderboardMatch[1].toLowerCase() === 'general' ? 'general' : publicLeaderboardMatch[1].toUpperCase()
+      if (scope !== 'general' && !await loadEdition(env, scope)) return response({ error: 'Edition not found.' }, 404, origin, env)
+      if (request.method === 'GET') return response({ entries: await loadLeaderboardEntries(env, scope) }, 200, origin, env)
+      if (request.method === 'POST') {
+        try {
+          const body = await readJsonBody(request, 8 * 1024)
+          return response({ entries: await saveLeaderboardEntry(env, scope, body) }, 200, origin, env)
+        } catch (error) {
+          return response({ error: error instanceof Error ? error.message : 'Could not save leaderboard entry.' }, 400, origin, env)
+        }
+      }
+    }
     const imageMatch = /^\/api\/images\/([a-z0-9][a-z0-9._-]{0,159}\.(?:jpe?g|png|webp))$/i.exec(path)
     if ((request.method === 'GET' || request.method === 'HEAD') && imageMatch) {
       try {
@@ -469,6 +518,7 @@ export default {
       if (!env.ARCHIVE) return response({ error: 'Resetting the leaderboard needs the ARCHIVE KV binding. Redeploy the Worker with it enabled.' }, 503, origin, env)
       const version = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`
       await env.ARCHIVE.put(KV_LEADERBOARD_VERSION_KEY, version)
+      await env.ARCHIVE.delete(`${KV_LEADERBOARD_PREFIX}general`)
       return response({ version }, 200, origin, env)
     }
 
@@ -526,6 +576,7 @@ export default {
       if (!edition) return response({ error: 'Edition not found.' }, 404, origin, env)
       edition.leaderboardVersion = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`
       await env.ARCHIVE.put(`${KV_EDITION_PREFIX}${code}`, JSON.stringify(edition))
+      await env.ARCHIVE.delete(`${KV_LEADERBOARD_PREFIX}${code}`)
       return response({ version: edition.leaderboardVersion }, 200, origin, env)
     }
 

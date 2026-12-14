@@ -1,4 +1,4 @@
-import type { Challenge } from './game'
+import type { Challenge, LeaderboardEntry } from './game'
 
 const DATA_URL = `${import.meta.env.BASE_URL}data/challenges.json`
 const IMAGE_BASE_URL = `${import.meta.env.BASE_URL}images/`
@@ -51,6 +51,54 @@ export async function fetchEdition(code: string): Promise<EditionPayload | null>
     }
   } catch {
     return null
+  }
+}
+
+export type EditionSummary = {
+  code: string
+  name: string
+  challengeIds: string[]
+}
+
+export async function fetchEditionSummaries(): Promise<EditionSummary[]> {
+  if (!LIVE_API) return []
+  try {
+    const response = await fetch(`${LIVE_API}/api/editions`, { cache: 'no-store' })
+    const body = response.ok ? await response.json() as { editions?: unknown } : null
+    if (!Array.isArray(body?.editions)) return []
+    return body.editions.filter((edition): edition is EditionSummary => {
+      if (!edition || typeof edition !== 'object') return false
+      const row = edition as Partial<EditionSummary>
+      return typeof row.code === 'string' && typeof row.name === 'string' && Array.isArray(row.challengeIds)
+    })
+  } catch {
+    return []
+  }
+}
+
+export async function fetchSharedLeaderboard(scope: string): Promise<LeaderboardEntry[]> {
+  if (!LIVE_API) return []
+  try {
+    const response = await fetch(`${LIVE_API}/api/leaderboards/${encodeURIComponent(scope.toLowerCase() === 'general' ? 'general' : scope.toUpperCase())}`, { cache: 'no-store' })
+    const body = response.ok ? await response.json() as { entries?: unknown } : null
+    return Array.isArray(body?.entries) ? body.entries as LeaderboardEntry[] : []
+  } catch {
+    return []
+  }
+}
+
+export async function submitSharedLeaderboard(scope: string, entry: LeaderboardEntry): Promise<LeaderboardEntry[]> {
+  if (!LIVE_API) return []
+  try {
+    const response = await fetch(`${LIVE_API}/api/leaderboards/${encodeURIComponent(scope.toLowerCase() === 'general' ? 'general' : scope.toUpperCase())}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+    })
+    const body = response.ok ? await response.json() as { entries?: unknown } : null
+    return Array.isArray(body?.entries) ? body.entries as LeaderboardEntry[] : []
+  } catch {
+    return []
   }
 }
 

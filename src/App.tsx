@@ -8,7 +8,7 @@ import './Calendar.css'
 import './Motion.css'
 import './MediaFallback.css'
 import { dateToInputValue, formatDuration, formatMoment, getRoundScore, getSpeedLabel, getTier, type Challenge, type Family, type Guess, type LeaderboardEntry, type RoundResult, FAMILIES, MAX_DATE, MIN_DATE, applyLeaderboardVersion, loadLeaderboard, saveLeaderboard, shuffleChallenges } from './game'
-import { fetchEdition, fetchLeaderboardVersion, loadChallenges, type EditionPayload } from './staticChallenges'
+import { fetchEdition, fetchEditionSummaries, fetchLeaderboardVersion, fetchSharedLeaderboard, loadChallenges, submitSharedLeaderboard, type EditionPayload, type EditionSummary } from './staticChallenges'
 import AdminConsole from './AdminConsole'
 import csaLogo from './assets/csa-logo.png'
 
@@ -247,6 +247,8 @@ function App() {
   const [revealAnimationComplete, setRevealAnimationComplete] = useState(false)
   const [challengePool, setChallengePool] = useState<Challenge[]>([])
   const [challengeLoadError, setChallengeLoadError] = useState('')
+  const [editionSummaries, setEditionSummaries] = useState<EditionSummary[]>([])
+  const [leaderboardScopeSelection, setLeaderboardScopeSelection] = useState(() => editionCode || 'general')
 
   const refreshChallengePool = useCallback(async () => {
     try {
@@ -269,9 +271,32 @@ function App() {
   }, [editionCode])
 
   useEffect(() => {
+    void fetchEditionSummaries().then(setEditionSummaries)
+  }, [])
+
+  useEffect(() => {
     const task = window.setTimeout(() => { void refreshChallengePool() }, 0)
     return () => window.clearTimeout(task)
   }, [refreshChallengePool])
+
+  useEffect(() => {
+    if (screen !== 'leaderboard') return
+    const scope = leaderboardScopeSelection
+    let cancelled = false
+    void fetchSharedLeaderboard(scope).then((entries) => {
+      if (!cancelled) setLeaderboard(entries)
+    })
+    if (scope !== 'general') {
+      void fetchEdition(scope).then((payload) => {
+        if (!cancelled && payload?.leaderboardVersion && applyLeaderboardVersion(payload.leaderboardVersion, scope)) setLeaderboard([])
+      })
+    } else {
+      void fetchLeaderboardVersion().then((version) => {
+        if (!cancelled && applyLeaderboardVersion(version)) setLeaderboard([])
+      })
+    }
+    return () => { cancelled = true }
+  }, [screen, leaderboardScopeSelection, editionSummaries])
 
   useEffect(() => {
     let cancelled = false
@@ -323,6 +348,9 @@ function App() {
       next.sort((a, b) => b.score - a.score || a.secondsTaken - b.secondsTaken)
       setLeaderboard(next)
       saveLeaderboard(next, leaderboardScope)
+      void submitSharedLeaderboard(leaderboardScope, entry).then((entries) => {
+        if (entries.length) setLeaderboard(entries)
+      })
       setScreen('complete')
       return
     }
@@ -340,7 +368,7 @@ function App() {
   return <main className="app-shell">
     <header className="topbar">
       <button className="brand-lockup" onClick={() => setScreen('home')} aria-label="ChronoScape Atlas home"><img className="brand-mark" src={csaLogo} alt="" /><span>CHRONOSCAPE <b>ATLAS</b></span></button>
-      <div className="topbar-right"><span className="season-chip"><span /> 2026—27 SEASON</span><button className="leaderboard-link" onClick={() => setScreen('leaderboard')}><Trophy size={16} /> Leaderboard</button><button className="leaderboard-link" aria-label="Archive admin" onClick={() => setScreen('admin')}><Shield size={16} /> Admin</button></div>
+      <div className="topbar-right"><span className="season-chip"><span /> 2026—27 SEASON</span><button className="leaderboard-link" onClick={() => { setLeaderboardScopeSelection(editionCode || 'general'); setScreen('leaderboard') }}><Trophy size={16} /> Leaderboard</button><button className="leaderboard-link" aria-label="Archive admin" onClick={() => setScreen('admin')}><Shield size={16} /> Admin</button></div>
     </header>
 
     {screen === 'home' && <section className="welcome-page">
@@ -379,7 +407,7 @@ function App() {
       <div className="complete-actions"><button className="primary-button" onClick={() => setScreen('leaderboard')}><Trophy size={16} /> View leaderboard <ArrowRight size={16} /></button><button className="secondary-button" onClick={() => setScreen('home')}><RotateCcw size={15} /> Play again</button></div><p className="complete-family">Representing <b>{family}</b> fam</p>
     </section>}
 
-    {screen === 'leaderboard' && <section className="leaderboard-page"><div className="eyebrow"><span className="eyebrow-line" /> {editionInfo ? `${editionInfo.name.toUpperCase()} · ${editionInfo.code}` : 'THE WALL OF MEMORIES'}</div><h1>Good company.<br /><em>Great memories.</em></h1><p className="leaderboard-intro">Your best run counts. Ties are broken by the fastest trip through time.</p>
+    {screen === 'leaderboard' && <section className="leaderboard-page"><div className="eyebrow"><span className="eyebrow-line" /> THE WALL OF MEMORIES</div><h1>Good company.<br /><em>Great memories.</em></h1><p className="leaderboard-intro">Choose a shared board. Best runs from every player appear here.</p><div className="leaderboard-scopes" role="tablist" aria-label="Leaderboard scope"><button role="tab" aria-selected={leaderboardScopeSelection === 'general'} className={leaderboardScopeSelection === 'general' ? 'active' : ''} onClick={() => setLeaderboardScopeSelection('general')}>General</button>{editionSummaries.map((edition) => <button role="tab" aria-selected={leaderboardScopeSelection === edition.code} className={leaderboardScopeSelection === edition.code ? 'active' : ''} key={edition.code} onClick={() => setLeaderboardScopeSelection(edition.code)}>{edition.name} · {edition.code}</button>)}</div>
       <div className="leaderboard-grid"><div className="leaderboard-card"><div className="leaderboard-card-head"><div><Trophy size={17} /><h2>Individual adventurers</h2></div><span>BEST RUNS</span></div>{leaderboard.length ? <div className="leaderboard-table"><div className="leaderboard-row table-header"><span>RANK</span><span>ADVENTURER</span><span>FAM</span><span>SCORE</span><span>TIME</span></div>{leaderboard.slice(0, 10).map((entry, index) => <div className={`leaderboard-row leaderboard-float-in ${playerName && entry.name.toLowerCase() === playerName.toLowerCase() ? 'you-row' : ''}`} style={{ '--stagger-index': index } as React.CSSProperties} key={`${entry.name}-${entry.family}`}><span className="rank-number">{String(index + 1).padStart(2, '0')}</span><span className="entry-name">{entry.name}{playerName && entry.name.toLowerCase() === playerName.toLowerCase() && <small>YOU</small>}</span><span><i className="fam-dot" />{entry.family}</span><b>{entry.score.toLocaleString()}</b><span>{formatDuration(entry.secondsTaken)}</span></div>)}</div> : <div className="empty-leaderboard"><Trophy size={26} /><strong>The first memory is yours to make.</strong><span>Complete a five-round run to join the board.</span></div>}</div>
         <aside className="family-card"><div className="leaderboard-card-head"><div><Sparkles size={17} /><h2>Fam standings</h2></div><span>AVERAGES</span></div>{familyRows.map((row, index) => <div className={`family-row leaderboard-float-in ${index === 0 && row.count > 0 ? 'fam-leader' : ''}`} style={{ '--stagger-index': index } as React.CSSProperties} key={row.name}><span className="family-rank">{String(index + 1).padStart(2, '0')}</span><span className="family-name">{row.name}<small>{row.count} {row.count === 1 ? 'adventurer' : 'adventurers'}</small></span><b>{row.score.toLocaleString()}<small> AVG</small></b></div>)}<p className="family-footnote">Average best score per adventurer · faster time breaks ties</p></aside></div>
       <button className="secondary-button back-button" onClick={() => setScreen('home')}><ArrowLeft size={16} /> Back to the atlas</button>
